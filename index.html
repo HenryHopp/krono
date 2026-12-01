@@ -240,6 +240,37 @@ dialog h3{margin:0 0 12px;font-size:16px}
   </div>
 
   <div class="card">
+    <h2>Money from elsewhere</h2>
+    <div id="incList"></div>
+    <div style="margin-top:12px"><button class="ghost" id="addInc" style="width:100%">+ Add money</button></div>
+    <div class="note">Money that does not come from the payslip — from family, something you sold, a gift. No tax is taken: it is added on top of the net pay for this period only, and the Budget and Goal tabs count it.</div>
+  </div>
+
+  <div class="card">
+    <h2>Feriepenge</h2>
+    <div class="tiles">
+      <div class="tile"><div class="v" id="fpMoney">—</div><div class="k">kr saved<br>for holiday</div></div>
+      <div class="tile"><div class="v" id="fpDays">—</div><div class="k">holiday<br>days</div></div>
+      <div class="tile"><div class="v" id="fpPerDay">—</div><div class="k">kr per<br>day</div></div>
+    </div>
+    <div class="row" style="margin-top:12px;align-items:flex-end">
+      <div><label>Take out how many days?</label><input type="number" step="0.5" min="0" id="fpTake" placeholder="e.g. 5"></div>
+      <div><button class="primary" id="fpAdd">Add to this payslip</button></div>
+    </div>
+    <div class="note" id="fpPreview"></div>
+    <div id="fpList" style="margin-top:8px"></div>
+    <details style="margin-top:10px">
+      <summary style="cursor:pointer;color:var(--muted);font-size:13px">Starting balance</summary>
+      <div class="row" style="margin-top:8px">
+        <div><label>Feriepenge before the app (kr)</label><input type="number" step="0.01" id="fpStartMoney"></div>
+        <div><label>Holiday days before the app</label><input type="number" step="0.01" id="fpStartDays"></div>
+      </div>
+      <div class="note">What you had already saved before your first shift in Krono — it is on your latest payslip. Leave 0 if you do not know.</div>
+    </details>
+    <div class="note">Every paid payslip adds 12,5% in feriepenge and 2,08 holiday days. Days you take out are paid with the payslip of the period you are looking at — AM-bidrag and tax are taken off like on normal pay.</div>
+  </div>
+
+  <div class="card">
     <h2>Accrued separately</h2>
     <table id="accTable"></table>
     <div class="note">These are not part of this month's net pay — you receive them separately (fritvalg / feriepenge).</div>
@@ -460,6 +491,15 @@ dialog h3{margin:0 0 12px;font-size:16px}
   <div style="margin-top:8px"><button class="ghost" id="ded_cancel" style="width:100%">Cancel</button></div>
 </dialog>
 
+<dialog id="dlgInc">
+  <h3>Money from elsewhere</h3>
+  <div><label>Where from</label><input type="text" id="inc_name" placeholder="e.g. from mum, sold my bike"></div>
+  <div style="margin-top:10px"><label>Amount (kr)</label><input type="number" id="inc_amount" step="1"></div>
+  <div class="note" style="margin-top:6px">It will be added to this pay period only.</div>
+  <div style="margin-top:14px"><button class="primary" id="inc_save">Add</button></div>
+  <div style="margin-top:8px"><button class="ghost" id="inc_cancel" style="width:100%">Cancel</button></div>
+</dialog>
+
 <dialog id="dlgWish">
   <h3>New item</h3>
   <div><label>What is it</label><input type="text" id="w_name" placeholder="e.g. headphones, Spotify, bus card"></div>
@@ -519,6 +559,8 @@ const DEF = {
   deductions: [],
   fradrag: 0, trak: 0, atp: 66, forening: 50, pension: 0,
   shifts: [], wishes: [], theme: 'light',
+  income: [],
+  ferie: {startMoney:0, startDays:0, payouts:[]},
   goal: {name:'', target:0, deadline:'',
          buffer:1000, maxpct:60, created:'', deposits:[]}
 };
@@ -530,9 +572,22 @@ function load(){
   // gli acquisti salvati prima di questa versione diventano "una tantum" del periodo corrente
   if(Array.isArray(o.wishes)) o.wishes.forEach(w=>{ if(!w.type) w.type='once'; });
   if(!Array.isArray(o.deductions)) o.deductions=[];
+  normalizeExtra(o);
   // piano di risparmio: valori di partenza se non c'erano
   o.goal = Object.assign({}, DEF.goal, o.goal||{});
   if(!Array.isArray(o.goal.deposits)) o.goal.deposits=[];
+  if(!o.seedFixed){ o.seedFixed=1;
+    if(!o.wishes.some(w=>w.type==='fixed'))
+      o.wishes.push({id:'fx0', type:'fixed', name:'Fixed costs — split me up', price:4000, done:false});
+  }
+  return o;
+}
+/* entrate extra e feriepenge: ogni stato ne riceve una copia propria (mai quella di DEF) */
+function normalizeExtra(o){
+  if(!Array.isArray(o.income)) o.income=[];
+  const f = (o.ferie && typeof o.ferie==='object') ? o.ferie : {};
+  o.ferie = {startMoney:+f.startMoney||0, startDays:+f.startDays||0,
+             payouts: Array.isArray(f.payouts) ? f.payouts.slice() : []};
   return o;
 }
 function save(){ try{ localStorage.setItem(KEY, JSON.stringify(S)); }catch(e){} }
@@ -702,10 +757,14 @@ function calcMonth(y,m){
   const kost  = r2(A.total*S.kost);
   const kostx = r2(list.length*S.kostx);
   const pers  = r2(A.pers*S.personlig);
-  const gross = r2(payBase+guarBonus+payAften+payLor+paySon+payNat+payHol+kost+kostx+pers);
+  // feriepenge ritirati in questo periodo: entrano nel lordo (AM-bidrag e tasse sì, ATP e pensione no)
+  const payouts = ((S.ferie&&S.ferie.payouts)||[]).filter(p=>p.py===y && p.pm===m);
+  const payout  = r2(payouts.reduce((a,p)=>a+(+p.amount||0),0));
+  const gross = r2(payBase+guarBonus+payAften+payLor+paySon+payNat+payHol+kost+kostx+pers+payout);
+  const earned = r2(gross - payout);   // quello che matura ferie/fritvalg
 
   // trattenute (verificate sulle buste paga: troncamento a corone intere)
-  const pension = gross*(S.pension/100);
+  const pension = earned*(S.pension/100);
   const amIncome = gross - S.atp - pension;
   const amb = Math.trunc(amIncome*0.08);
   const taxable = amIncome - amb - S.fradrag;
@@ -715,10 +774,34 @@ function calcMonth(y,m){
   const extras = (S.deductions||[]).filter(d=>d.py===y && d.pm===m);
   const extra  = r2(extras.reduce((a,d)=>a+(+d.amount||0),0));
   const net = r2(gross - S.atp - pension - amb - tax - mad - S.forening - extra);
+  // soldi che arrivano da fuori (niente tasse): non toccano la busta paga, si sommano dopo
+  const incomes = (S.income||[]).filter(d=>d.py===y && d.pm===m);
+  const income  = r2(incomes.reduce((a,d)=>a+(+d.amount||0),0));
 
   return {list,A,payBase,guarBonus,payAften,payLor,paySon,payNat,payHol,kost,kostx,pers,extras,extra,
+          payouts,payout,incomes,income,total: r2(net+income),
           gross,pension,amIncome,amb,taxable,tax,mad,net,
-          fritvalg: gross*0.0985, ferie: gross*0.125, rates: rt};
+          fritvalg: earned*0.0985, ferie: earned*0.125, rates: rt};
+}
+
+/* Feriepenge: 12,5% di ogni busta già pagata + 2,08 giorni per busta, meno quello già ritirato.
+   Il valore di un giorno = soldi maturati / giorni maturati. */
+function ferieStatus(){
+  const F = S.ferie || {startMoney:0,startDays:0,payouts:[]};
+  const today = new Date(); today.setHours(0,0,0,0);
+  const seen = {};
+  S.shifts.forEach(s=>{ const p=periodOf(s.date); seen[p.y+'|'+p.m]=p; });
+  let accrued=0, n=0;
+  Object.values(seen).forEach(p=>{
+    if(new Date(p.y,p.m+1,0) <= today){ accrued += calcMonth(p.y,p.m).ferie; n++; }
+  });
+  const earnedMoney = r2((+F.startMoney||0) + accrued);
+  const earnedDays  = r2((+F.startDays||0) + n*2.08);
+  const usedMoney = r2((F.payouts||[]).reduce((a,p)=>a+(+p.amount||0),0));
+  const usedDays  = r2((F.payouts||[]).reduce((a,p)=>a+(+p.days||0),0));
+  return {accrued:r2(accrued), periods:n, earnedMoney, earnedDays, usedMoney, usedDays,
+          money: r2(earnedMoney-usedMoney), days: r2(earnedDays-usedDays),
+          perDay: earnedDays>0 ? earnedMoney/earnedDays : 0};
 }
 
 /* ============================================================
@@ -734,7 +817,7 @@ function render(){
   const a = ageOn(new Date());
   $('ageBadge').textContent = a + ' years old';
   const M = calcMonth(curY,curM);
-  renderTurni(M); renderPaga(M); renderDeduzioni(M); renderAcquisti(M); renderGoal();
+  renderTurni(M); renderPaga(M); renderDeduzioni(M); renderEntrate(M); renderFerie(M); renderAcquisti(M); renderGoal();
 }
 
 function renderTurni(M){
@@ -787,7 +870,11 @@ function renderTurni(M){
 }
 
 function renderPaga(M){
-  $('pNet').textContent = M.list.length ? kr0(M.net) : '—';
+  const hasPay = M.list.length || M.payout>0 || M.income>0;
+  $('pNet').textContent = hasPay ? kr0(M.total) : '—';
+  $('pNet').nextElementSibling.textContent = M.income>0
+    ? `in the bank · payslip ${kr0(M.net)} + ${kr0(M.income)} from elsewhere`
+    : 'estimated net in the bank';
   const rw = (k,v,cls) => `<tr class="${cls||''}"><td>${k}</td><td class="n">${v}</td></tr>`;
   let t = '<tr><th>Item</th><th class="n">Amount</th></tr>';
   const dec = n => n.toFixed(2).replace('.',',');
@@ -801,6 +888,7 @@ function renderPaga(M){
   if(M.kost>0.01)      t += rw(`Kosttillæg · ${h(M.A.total)} × ${dec(S.kost)}`, kr(M.kost));
   if(M.kostx>0.01)     t += rw(`Særligt kosttillæg · ${M.list.length} shifts`, kr(M.kostx));
   if(M.pers>0.01)      t += rw(`Personligtillæg · ${h(M.A.pers)} × ${dec(S.personlig)}`, kr(M.pers));
+  M.payouts.forEach(p=>{ t += rw(`Feriepenge · ${String(p.days).replace('.',',')} days`, kr(+p.amount||0)); });
   t += rw('<b>Gross</b>', '<b>'+kr(M.gross)+'</b>', 'tot');
   t += rw('ATP', '−'+kr(S.atp), 'sep');
   if(M.pension>0.01) t += rw(`Pension (${S.pension}%)`, '−'+kr(M.pension));
@@ -810,6 +898,10 @@ function renderPaga(M){
   t += rw('Personaleforening', '−'+kr(S.forening));
   M.extras.forEach(d=>{ t += rw(esc(d.name), '−'+kr(+d.amount||0)); });
   t += rw('<b>Net in the bank</b>', '<b>'+kr(M.net)+'</b>', 'tot');
+  if(M.income>0){
+    M.incomes.forEach(d=>{ t += rw('+ '+esc(d.name)+' (from elsewhere)', '+'+kr(+d.amount||0), 'sep'); });
+    t += rw('<b>Total this period</b>', '<b>'+kr(M.total)+'</b>', 'tot');
+  }
   $('payTable').innerHTML = t;
   $('payNote').textContent = `Fradrag applied: ${kr(S.fradrag)}. AM-bidrag and tax are rounded down to whole kroner, exactly like the real payslip.`;
 
@@ -878,13 +970,14 @@ function renderAcquisti(M){
   const spentFixed = fixed.reduce((a,w)=>a+(+w.price||0),0);
   const spentOnce  = once.filter(w=>!w.done).reduce((a,w)=>a+(+w.price||0),0);
   const spent = spentFixed + spentOnce;
-  const left = M.net - spent;
-  $('aLeft').textContent = M.list.length ? kr0(left) : '—';
+  const pay = M.total;                       // busta paga + soldi da fuori
+  const left = pay - spent;
+  $('aLeft').textContent = (M.list.length || M.income>0 || M.payout>0) ? kr0(left) : '—';
   $('aLeft').style.color = left<0 ? 'var(--critical)' : 'var(--accent)';
   $('aSpent').textContent = 'planned ' + kr0(spent);
-  $('aNet').textContent = 'net ' + kr0(M.net);
-  const pct = M.net>0 ? Math.min(100, spent/M.net*100) : 0;
-  const p = $('aProg'); p.classList.toggle('over', spent>M.net);
+  $('aNet').textContent = (M.income>0 ? 'in ' : 'net ') + kr0(pay);
+  const pct = pay>0 ? Math.min(100, spent/pay*100) : 0;
+  const p = $('aProg'); p.classList.toggle('over', spent>pay);
   p.querySelector('i').style.width = pct.toFixed(1)+'%';
 
   if(!M.list.length)      $('aNote').textContent = 'Add some shifts to see what you have left.';
@@ -892,7 +985,7 @@ function renderAcquisti(M){
   else if(left>=0)        $('aNote').textContent =
       `${kr0(spentFixed)} fixed + ${kr0(spentOnce)} one-off. You can cover it all and still have ${kr0(left)} left.`;
   else {
-    const mesi = M.net>spentFixed ? Math.ceil(spentOnce/(M.net-spentFixed)) : 0;
+    const mesi = pay>spentFixed ? Math.ceil(spentOnce/(pay-spentFixed)) : 0;
     $('aNote').textContent = `${kr0(spentFixed)} fixed + ${kr0(spentOnce)} one-off — you are ${kr0(-left)} short.`
       + (mesi ? ` After the fixed costs it takes about ${mesi} months to cover the rest.` : '');
   }
@@ -1069,6 +1162,7 @@ const RATEF = {
   o_base:['over','base'],  o_aften:['over','aften'],  o_lor:['over','lor'],  o_son:['over','son'],  o_nat:['over','nat']
 };
 function fillSettings(){
+  $('fpStartMoney').value = S.ferie.startMoney; $('fpStartDays').value = S.ferie.startDays;
   for(const id in FIELDS) $(id).value = S[FIELDS[id]];
   for(const id in RATEF){ const [g,k]=RATEF[id]; $(id).value = S[g][k]; }
 }
@@ -1085,7 +1179,8 @@ Object.keys(RATEF).forEach(id=>{
 function applyBackup(txt){
   const o = JSON.parse(txt);
   if(!o || typeof o!=='object' || !Array.isArray(o.shifts)) throw new Error('bad');
-  S = Object.assign({}, DEF, o);
+  S = normalizeExtra(Object.assign({}, DEF, o));
+  if(!Array.isArray(S.deductions)) S.deductions=[];
   save(); fillSettings();
   { const p = periodOf(iso(new Date())); curY=p.y; curM=p.m;
     if(!monthShifts(curY,curM).length){ let py=curY,pm=curM-1; if(pm<0){pm=11;py--;}
@@ -1136,6 +1231,68 @@ $('ded_save').onclick=()=>{
   S.deductions.push({id:uid(), name:n, amount:a, py:curY, pm:curM});
   save(); $('dlgDed').close(); render();
 };
+
+/* --- soldi da fuori (niente tasse) --- */
+function renderEntrate(M){
+  const L=$('incList');
+  if(!M.incomes.length){ L.innerHTML='<div class="empty">Nothing from elsewhere this period.</div>'; }
+  else L.innerHTML = M.incomes.map(d=>`<div class="wish">
+      <span style="width:20px;flex:none;text-align:center;color:var(--good);font-size:15px">+</span>
+      <div class="nm"><div class="t">${esc(d.name)}</div></div>
+      <div style="font-weight:650;font-variant-numeric:tabular-nums">${kr0(+d.amount||0)}</div>
+      <button class="x" data-idel="${d.id}" aria-label="Remove money" title="Remove money">×</button>
+    </div>`).join('');
+  L.querySelectorAll('[data-idel]').forEach(b=>b.onclick=()=>{
+    S.income = S.income.filter(x=>x.id!==b.dataset.idel); save(); render();
+  });
+}
+$('addInc').onclick=()=>{ $('inc_name').value=''; $('inc_amount').value=''; $('dlgInc').showModal(); };
+$('inc_cancel').onclick=()=>$('dlgInc').close();
+$('inc_save').onclick=()=>{
+  const n=$('inc_name').value.trim(), a=+$('inc_amount').value;
+  if(!n){ alert('Give it a name.'); return; }
+  if(!isFinite(a) || a<=0){ alert('Enter an amount above zero.'); return; }
+  if(a>1e6){ alert('That amount looks wrong.'); return; }
+  S.income.push({id:uid(), name:n, amount:a, py:curY, pm:curM});
+  save(); $('dlgInc').close(); render();
+};
+
+/* --- feriepenge --- */
+const dec2 = n => (Math.round(n*100)/100).toString().replace('.',',');
+function renderFerie(M){
+  const F=ferieStatus();
+  $('fpMoney').textContent = kr0(F.money).replace(' kr','');
+  $('fpDays').textContent  = dec2(F.days);
+  $('fpPerDay').textContent = F.perDay>0 ? kr0(F.perDay).replace(' kr','') : '—';
+  const n = +$('fpTake').value||0;
+  $('fpPreview').textContent = n>0
+    ? `${dec2(n)} days ≈ ${kr(Math.min(n*F.perDay, F.money))} before tax, paid with the ${MESI[curM]} ${curY} payslip.`
+    : `So far: ${F.periods} paid payslip${F.periods===1?'':'s'} in the app, ${kr(F.accrued)} earned from them.`;
+  const P = (S.ferie.payouts||[]).slice().sort((a,b)=> a.py-b.py || a.pm-b.pm);
+  $('fpList').innerHTML = P.map(p=>`<div class="wish">
+      <span style="width:20px;flex:none;text-align:center;color:var(--accent);font-size:15px">☀</span>
+      <div class="nm"><div class="t">${dec2(p.days)} days</div><div class="s">paid with the ${MESI[p.pm]} ${p.py} payslip</div></div>
+      <div style="font-weight:650;font-variant-numeric:tabular-nums">${kr0(+p.amount||0)}</div>
+      <button class="x" data-fdel="${p.id}" aria-label="Remove holiday payout" title="Remove holiday payout">×</button>
+    </div>`).join('');
+  $('fpList').querySelectorAll('[data-fdel]').forEach(b=>b.onclick=()=>{
+    S.ferie.payouts = S.ferie.payouts.filter(x=>x.id!==b.dataset.fdel); save(); render();
+  });
+}
+$('fpTake').oninput=()=>renderFerie();
+$('fpAdd').onclick=()=>{
+  const n=+$('fpTake').value, F=ferieStatus();
+  if(!isFinite(n) || n<=0){ alert('Enter how many days, above zero.'); return; }
+  if(n>F.days+0.001){ alert(`You only have ${dec2(F.days)} holiday days.`); return; }
+  if(!(F.perDay>0)){ alert('No feriepenge saved yet.'); return; }
+  const amount = r2(Math.min(n*F.perDay, F.money));
+  if(!confirm(`Take out ${dec2(n)} days = ${kr(amount)} with the ${MESI[curM]} ${curY} payslip?`)) return;
+  S.ferie.payouts.push({id:uid(), days:n, amount, py:curY, pm:curM});
+  $('fpTake').value=''; save(); render();
+};
+['fpStartMoney','fpStartDays'].forEach(id=>{
+  $(id).oninput=()=>{ S.ferie[id==='fpStartMoney'?'startMoney':'startDays'] = +$(id).value||0; save(); render(); };
+});
 
 $('expBtn').onclick=()=>{
   $('t_title').textContent='Backup — copy this text and keep it safe';
@@ -1188,8 +1345,9 @@ function blendRates(y,m){
   mix.f=f; return mix;
 }
 function projectNet(y,m){
-  if(monthShifts(y,m).length) return {net: calcMonth(y,m).net, real:true};
+  if(monthShifts(y,m).length) return {net: calcMonth(y,m).total, real:true};
   const P=avgProfile(); if(!P) return {net:0, real:false};
+  const inc=(S.income||[]).filter(d=>d.py===y && d.pm===m).reduce((a,d)=>a+(+d.amount||0),0);
   const rt=blendRates(y,m), A=P.A;
   const payBase=Math.max(A.total*rt.base, S.guaranteed*rt.base);
   const gross = payBase + A.aften*rt.aften + A.lor*rt.lor + A.son*rt.son + A.nat*rt.nat + A.hol*rt.base
@@ -1199,7 +1357,7 @@ function projectNet(y,m){
   const amb=Math.trunc(ami*0.08);
   const taxable=ami-amb-S.fradrag;
   const tax=taxable>0?Math.trunc(taxable*(S.trak/100)):0;
-  return {net: gross-S.atp-pension-amb-tax-P.shifts*S.mad-S.forening, real:false};
+  return {net: gross-S.atp-pension-amb-tax-P.shifts*S.mad-S.forening+inc, real:false};
 }
 const payDay = (y,m) => new Date(y,m+1,0);          // stipendio l'ultimo giorno del mese
 const fixedTotal = () => S.wishes.filter(w=>w.type==='fixed').reduce((a,w)=>a+(+w.price||0),0);
